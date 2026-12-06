@@ -1,6 +1,6 @@
 /**
  * Collection flows: the video chain and the news front pages. The traversal
- * rules (seed choice, hop selection, ranking) are pure and unit-tested; the
+ * rules (feed harvesting, hop selection, ranking) are pure and unit-tested; the
  * orchestration only wires the browser runner and the model pick together.
  *
  * 抓取纪律（写死在代码里）：
@@ -11,7 +11,7 @@
 
 import type { BrowserRunner } from "./browser.ts";
 import type { Config } from "./config.ts";
-import { NEWS_EXTRACT_FN, VIDEO_EXTRACT_FN, type ExtractedHeadlines, type ExtractedVideo } from "./extract.ts";
+import { HOME_EXTRACT_FN, NEWS_EXTRACT_FN, VIDEO_EXTRACT_FN, type ExtractedHeadlines, type ExtractedHome, type ExtractedVideo } from "./extract.ts";
 import { pickHeadlines, rankCandidates } from "./filter.ts";
 import type { SelectResult } from "./write.ts";
 import type { BufferItem } from "./state.ts";
@@ -23,6 +23,8 @@ export const NEWS_SITES = [
   { id: "qqnews", url: "https://news.qq.com/" },
   { id: "toutiao", url: "https://www.toutiao.com/" },
 ] as const;
+
+export const HOME_URL = "https://www.bilibili.com/";
 
 const BV_RE = /^BV[0-9A-Za-z]{10}$/;
 
@@ -57,16 +59,7 @@ export function toRelatedRefs(items: { title?: string; url?: string }[] | undefi
   return out;
 }
 
-/** Seed for this round: configured seeds first, then a previous pick. */
-export function chooseSeed(config: Config, lastPicks: readonly string[], random: () => number = Math.random): string | null {
-  const seeds = config.seedBvids.filter((id) => BV_RE.test(id));
-  if (seeds.length) return seeds[Math.floor(random() * seeds.length)] ?? null;
-  const picks = lastPicks.filter((id) => BV_RE.test(id));
-  if (picks.length) return picks[Math.floor(random() * picks.length)] ?? null;
-  return null;
-}
-
-/** Next hop: first unseen related of the current page, then the seed pool. */
+/** Next hop: first unseen related of the current page, then the homepage pool. */
 export function nextHop(related: RelatedRef[], visited: ReadonlySet<string>, pool: RelatedRef[]): RelatedRef | null {
   for (const ref of related) {
     if (visited.has(ref.id)) continue;
@@ -91,7 +84,6 @@ export type VideoCollectOutcome =
   | {
       status: "ok";
       items: BufferItem[];
-      seedUsed: string;
       pickedId: string;
       pickFallback: boolean;
       pickReason: string;
@@ -104,7 +96,6 @@ type SelectFn = (candidates: { id: string; title: string; play?: number }[]) => 
 
 type VideoParams = {
   config: Config;
-  lastPicks: string[];
   runner: BrowserRunner;
   select: SelectFn;
   logger: Logger;
@@ -115,7 +106,7 @@ type VideoParams = {
 
 type CollectBox = { budget: number; items: BufferItem[] };
 
-/** One video round: seed page → tag-ranked candidates → model pick → chain. */
+/** One video round: homepage feed → tag-ranked candidates → model pick → chain. */
 export async function collectVideos(params: VideoParams): Promise<VideoCollectOutcome> {
   // Abort-aware wrapper: when the run budget aborts mid-chain, whatever was
   // already collected is returned instead of being thrown away.
@@ -136,10 +127,7 @@ export async function collectVideos(params: VideoParams): Promise<VideoCollectOu
 }
 
 async function collectVideosInner(params: VideoParams, box: CollectBox): Promise<VideoCollectOutcome> {
-  const { config, lastPicks, runner, select, logger, pageGapMs, signal } = params;
-
-  const seed = chooseSeed(config, lastPicks);
-  if (!seed) return { status: "skipped", reason: "no seed video configured and no previous picks", pagesUsed: 0 };
+  const { config, runner, select, logger, pageGapMs, signal } = params;
 
   const load = async <T,>(url: string, extractSource: string): Promise<{ status: "ok"; value: T } | { status: "skipped" | "failed"; reason: string }> => {
     if (box.budget <= 0) return { status: "skipped", reason: "daily page budget exhausted" };
@@ -149,27 +137,23 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
     return runner.runPage<T>(url, extractSource, signal);
   };
 
-  const seedUrl = `https://www.bilibili.com/video/${seed}`;
-  const seedPage = await load<ExtractedVideo>(seedUrl, VIDEO_EXTRACT_FN);
-  if (seedPage.status !== "ok" || !isUsableVideo(seedPage.value)) {
+  const homePage = await load<ExtractedHome>(HOME_URL, HOME_EXTRACT_FN);
+  if (homePage.status !== "ok") {
     return {
       status: "failed",
-      reason: `seed page failed: ${seedPage.status === "ok" ? "unusable page" : seedPage.reason}`,
+      reason: `homepage failed: ${homePage.reason}`,
       pagesUsed: params.pagesBudget - box.budget,
     };
   }
-  const seedData = seedPage.value;
-
-  const related = toRelatedRefs(seedData.related);
-  if (!related.length) {
-    return { status: "failed", reason: "seed page had no related videos", pagesUsed: params.pagesBudget - box.budget };
-  }
 
   const candidates = rankCandidates(
-    related.map((r) => ({ id: r.id, title: r.title })),
+    toRelatedRefs(homePage.value.videos),
     config.tags,
     config.video.candidates,
   );
+  if (!candidates.length) {
+    return { status: "failed", reason: "homepage had no usable video cards", pagesUsed: params.pagesBudget - box.budget };
+  }
 
   signal?.throwIfAborted();
   const pick = await select(candidates);
@@ -178,8 +162,8 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
   let pickedId = picked.id;
 
   const chainLength = Math.max(1, Math.min(10, config.video.chainLength));
-  const visited = new Set<string>([seed, pickedId]);
-  const pool = related.filter((r) => r.id !== pickedId);
+  const visited = new Set<string>([pickedId]);
+  const pool = candidates.filter((r) => r.id !== pickedId);
   let current: RelatedRef | null = { id: pickedId, title: picked.title, url: `https://www.bilibili.com/video/${pickedId}` };
 
   // The first pick must land: an error page or a failed load retries with the
@@ -234,11 +218,10 @@ async function collectVideosInner(params: VideoParams, box: CollectBox): Promise
   }
 
   const pagesUsed = params.pagesBudget - box.budget;
-  logger.info(`cloud-glide: collected ${box.items.length} video(s) from seed ${seed} (${pagesUsed} page(s) used)`);
+  logger.info(`cloud-glide: collected ${box.items.length} video(s) starting from ${pickedId} (${pagesUsed} page(s) used)`);
   return {
     status: "ok",
     items: box.items,
-    seedUsed: seed,
     pickedId,
     pickFallback: pick.fallback,
     pickReason: pick.reason,

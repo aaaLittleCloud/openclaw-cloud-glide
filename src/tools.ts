@@ -67,7 +67,7 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
           video: { enabled: config.video.enabled, times: config.video.times, chainLength: config.video.chainLength },
           news: { enabled: config.news.enabled, times: config.news.times, perSite: config.news.perSite },
         },
-        filters: { tags: config.tags, seedBvids: config.seedBvids },
+        filters: { tags: config.tags },
         state: state
           ? {
               date: state.date,
@@ -93,7 +93,7 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
         `视频：${config.video.enabled ? "开" : "关"}｜${config.video.times.join("、")}｜每次 ${config.video.chainLength} 个`,
         `新闻：${config.news.enabled ? "开" : "关"}｜${config.news.times.join("、")}｜每站 ${config.news.perSite} 条`,
         `标签：${config.tags.length ? config.tags.join("、") : "（未设置）"}`,
-        `种子：${config.seedBvids.length ? config.seedBvids.join("、") : "（沿用上一轮）"}`,
+        `起点：主页推荐流`,
         next
           ? `下一次：${next.kind === "browse" ? "采集" : "写入"} ${formatClock(next.atMs)}`
           : "下一次：（未排期）",

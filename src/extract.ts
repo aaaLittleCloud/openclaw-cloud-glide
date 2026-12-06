@@ -78,6 +78,48 @@ export const VIDEO_EXTRACT_FN = `async () => {
   };
 }`;
 
+export type ExtractedHome = { ok: boolean; url: string; videos: { title: string; url: string }[] };
+
+/**
+ * Bilibili homepage: the recommendation feed. Scrolls a few viewports so the
+ * infinite feed populates, then harvests video cards by their BV link. Text
+ * only — never touches the video stream.
+ */
+export const HOME_EXTRACT_FN = `async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  try { document.querySelectorAll("video").forEach((v) => { v.pause(); }); } catch {}
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      window.scrollBy(0, window.innerHeight);
+      await wait(700);
+    }
+    window.scrollTo(0, 0);
+    await wait(500);
+  } catch {}
+
+  const text = (el) => (el && el.textContent ? el.textContent.trim() : "");
+  const seen = new Set();
+  const videos = [];
+  for (const a of document.querySelectorAll("a[href*='BV']")) {
+    const m = (a.href || "").match(/BV[0-9A-Za-z]{10}/);
+    if (!m) continue;
+    const url = "https://www.bilibili.com/video/" + m[0];
+    if (seen.has(url)) continue;
+    let title = (a.getAttribute("title") || "").trim();
+    if (!title) {
+      const tit = a.querySelector(".bili-video-card__info--tit, .bili-video-card__info--title");
+      title = text(tit);
+    }
+    if (!title) title = text(a);
+    title = title.replace(/[_-]哔哩哔哩.*$/, "").trim().slice(0, 80);
+    if (!title) continue;
+    seen.add(url);
+    videos.push({ title, url });
+    if (videos.length >= 60) break;
+  }
+  return { ok: true, url: location.href, videos };
+}`;
+
 export type ExtractedHeadlines = { ok: boolean; url: string; headlines: { title: string; url: string }[] };
 
 /** News homepage: every anchor with visible text, for downstream filtering. */

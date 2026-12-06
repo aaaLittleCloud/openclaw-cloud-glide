@@ -1,6 +1,7 @@
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { readHostAgents } from "./src/agents.ts";
 import { resolveConfig } from "./src/config.ts";
+import { createMemoryWriterTool } from "./src/memory-writer.ts";
 import { createScheduler } from "./src/service.ts";
 import { createState, openKeyedStore } from "./src/state.ts";
 import { createStatusTool } from "./src/tools.ts";
@@ -28,6 +29,15 @@ export default definePluginEntry({
           getState: () => state.get(),
           persistent: state.persistent,
           hostAgents,
+        }),
+      );
+
+      // 受限写记忆工具：subagent 唯一可用的工具（配合 write.ts 的 disableTools + toolsAlsoAllow）。
+      api.registerTool(
+        createMemoryWriterTool({
+          api: api as Parameters<typeof createMemoryWriterTool>[0]["api"],
+          config,
+          logger: api.logger,
         }),
       );
 

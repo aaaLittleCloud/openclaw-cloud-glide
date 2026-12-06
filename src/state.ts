@@ -27,7 +27,6 @@ export type PersistedState = {
   date: string;
   counters: { browse: number; write: number; pages: number; dropped: number };
   buffer: BufferItem[];
-  lastPicks: string[];
   next:
     | { kind: "browse"; flow: "video" | "news"; atMs: number; label: string }
     | { kind: "write"; atMs: number; label: string }
@@ -49,7 +48,6 @@ export function emptyState(nowMs: number): PersistedState {
     date: localDate(nowMs),
     counters: { browse: 0, write: 0, pages: 0, dropped: 0 },
     buffer: [],
-    lastPicks: [],
     next: null,
     lease: null,
     instanceId: "",
@@ -167,7 +165,6 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
       dropped: Math.max(mine.counters.dropped, fresh.counters.dropped),
     },
     buffer,
-    lastPicks: freshIsNewer ? fresh.lastPicks : mine.lastPicks,
     next: (fresh.next?.atMs ?? 0) > (mine.next?.atMs ?? 0) ? fresh.next : mine.next,
     lease: mine.lease ?? fresh.lease,
     wroteAt: Math.max(mine.wroteAt, fresh.wroteAt),

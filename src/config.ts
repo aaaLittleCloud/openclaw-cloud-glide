@@ -15,7 +15,6 @@ export type Config = {
   video: Schedule & { chainLength: number; candidates: number };
   news: Schedule & { perSite: number };
   tags: string[];
-  seedBvids: string[];
 };
 
 export const DEFAULTS: Config = {
@@ -26,11 +25,9 @@ export const DEFAULTS: Config = {
   video: { enabled: true, times: ["03:00", "15:00"], chainLength: 5, candidates: 40 },
   news: { enabled: true, times: ["08:00"], perSite: 40 },
   tags: [],
-  seedBvids: [],
 };
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const BV_RE = /^BV[0-9A-Za-z]{10}$/;
 
 function asString(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
@@ -88,7 +85,6 @@ export function resolveConfig(raw: unknown): Config {
       perSite: asInteger(news.perSite, DEFAULTS.news.perSite, 5, 100),
     },
     tags: asStringList(input.tags),
-    seedBvids: asStringList(input.seedBvids).filter((id) => BV_RE.test(id)),
   };
 }
 

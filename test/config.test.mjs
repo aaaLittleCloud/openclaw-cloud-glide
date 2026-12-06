@@ -16,7 +16,6 @@ test("resolveConfig keeps valid overrides", () => {
     video: { enabled: false, times: ["15:00"], chainLength: 3, candidates: 20 },
     news: { perSite: 10 },
     tags: ["AI", " AI ", ""],
-    seedBvids: ["BV1xx411c7mD", "not-a-bv"],
   });
 
   assert.equal(config.agentId, "work");
@@ -26,7 +25,6 @@ test("resolveConfig keeps valid overrides", () => {
   assert.equal(config.video.chainLength, 3);
   assert.equal(config.news.perSite, 10);
   assert.deepEqual(config.tags, ["AI"]);
-  assert.deepEqual(config.seedBvids, ["BV1xx411c7mD"]);
 });
 
 test("normalizeTimes drops invalid values, sorts and de-duplicates", () => {

@@ -214,7 +214,6 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       if (plan.flow === "video") {
         const outcome = await collectVideos({
           config,
-          lastPicks: state.get().lastPicks,
           runner,
           select: (candidates) => selectPick(api, config, candidates, signal),
           logger,
@@ -229,10 +228,6 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         if (outcome.status === "ok") {
           // No abort check before merging: collected material is always kept.
           mergeIntoBuffer(outcome.items);
-          state.update((current) => ({
-            ...current,
-            lastPicks: [...new Set([outcome.pickedId, ...current.lastPicks])].slice(0, 5),
-          }));
           logger.info(
             `cloud-glide: video round ${outcome.items.length} item(s), picked ${outcome.pickedId}` +
               ` (fallback=${outcome.pickFallback}: ${outcome.pickReason})`,
@@ -420,9 +415,8 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         stopped = true;
       });
 
-      // Restore the durable record before scheduling anything: without this,
-      // a restart loses lastPicks and the default config (no seedBvids) would
-      // never collect a single video.
+      // Restore the durable record before scheduling anything: without this, a
+      // restart would lose the buffered material and the next-tick record.
       await state.hydrate();
 
       const saved = state.get().next;

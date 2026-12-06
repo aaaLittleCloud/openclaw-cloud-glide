@@ -10,7 +10,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 
 > [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
-> selection, and agent-written daily memory — is implemented and unit-tested (100 tests).
+> selection, and agent-written daily memory — is implemented and unit-tested (112 tests).
 > Model calls degrade gracefully when the host has no usable model.
 
 ---
@@ -25,7 +25,9 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 | 15:00 | a few more videos | buffered |
 | random in 16:00–22:00 | — | buffered material is written to today's memory |
 
-- The **agent** writes the memory file (`memory/YYYY-MM-DD.md`); the plugin never does.
+- Memory lands in `memory/YYYY-MM-DD.md` in the bound agent's workspace. The writing subagent
+  runs tool-less and records its entry through the plugin's one restricted tool
+  (`cloud_glide_write_memory`), which appends sanitized text to that file.
 - Every run has a hard budget (480 s by default) and never runs twice at once.
 - A tick missed while the host was down is caught up once, within two hours.
 - **Text only**: titles, descriptions, tags and visible comments — the video stream is never read
@@ -71,7 +73,7 @@ openclaw plugins inspect cloud-glide --runtime --json
 ```
 
 Expected: `status=loaded`, `imported=true`, `diagnostics=0`, one service
-(`cloud-glide.scheduler`) and one tool (`cloud_glide_status`).
+(`cloud-glide.scheduler`) and two tools (`cloud_glide_status`, `cloud_glide_write_memory`).
 
 Uninstall:
 
@@ -133,12 +135,14 @@ session key: agent:main:subagent:cloud-glide
 
 A missing id does not crash anything; it only adds a ⚠️ line — set `agentId` to a listed id.
 
-### 3.3 Taste (`tags` / `seedBvids`)
+### 3.3 Taste (`tags`)
+
+Each video round starts from the video site's homepage: the model picks a video from
+the recommendation feed, then follows related videos from there.
 
 ```json5
 {
-  "tags": ["AI tools", "indie dev"],   // ranks video candidates by title, case-insensitive
-  "seedBvids": ["BV1xx411c7mD"]        // starting videos; empty reuses the previous pick
+  "tags": ["AI tools", "indie dev"]   // ranks homepage candidates by title, case-insensitive
 }
 ```
 
@@ -147,7 +151,7 @@ A missing id does not crash anything; it only adds a ⚠️ line — set `agentI
 ## 4. Verification and troubleshooting
 
 ```bash
-npm test                 # 100 unit tests
+npm test                 # 112 unit tests
 npm run build            # type-check + emit dist/
 openclaw plugins doctor  # discovery, loading, compatibility
 openclaw skills list     # should show cloud-glide (ready) — the agent-facing usage notes
@@ -177,15 +181,6 @@ openclaw skills list     # should show cloud-glide (ready) — the agent-facing 
 
 ---
 
-## 6. License and citation
+## 6. License
 
 MIT — see [LICENSE](LICENSE).
-
-```bibtex
-@software{cloudglide,
-  author  = {aaaLittleCloud},
-  title   = {CloudGlide: an OpenClaw plugin that browses the news and videos},
-  year    = {2026},
-  url     = {https://github.com/aaaLittleCloud/openclaw-cloud-glide}
-}
-```

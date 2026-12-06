@@ -35,7 +35,6 @@ test("handle.hydrate migrates legacy numeric pending into an empty buffer", asyn
     date: localDate(Date.now()),
     counters: { browse: 1, write: 0 },
     pending: 3,
-    lastPicks: ["BV1xx411c7mD"],
     next: null,
   });
 
@@ -44,7 +43,6 @@ test("handle.hydrate migrates legacy numeric pending into an empty buffer", asyn
   const state = handle.get();
   assert.deepEqual(state.buffer, []);
   assert.deepEqual(state.counters, { browse: 1, write: 0, pages: 0, dropped: 0 });
-  assert.deepEqual(state.lastPicks, ["BV1xx411c7mD"]);
 });
 
 test("handle.hydrate drops a corrupted next record", async () => {

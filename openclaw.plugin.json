@@ -72,12 +72,6 @@
         "items": { "type": "string" },
         "default": [],
         "description": "Preference keywords used to rank video candidates by title."
-      },
-      "seedBvids": {
-        "type": "array",
-        "items": { "type": "string", "pattern": "^BV[0-9A-Za-z]{10}$" },
-        "default": [],
-        "description": "Starting videos. Empty means reuse one of the previous run's picks."
       }
     }
   },
@@ -94,8 +88,7 @@
     "news.enabled": { "label": "启用新闻" },
     "news.times": { "label": "新闻时间", "placeholder": "08:00" },
     "news.perSite": { "label": "每站标题数" },
-    "tags": { "label": "喜好标签", "placeholder": "AI 工具, 独立开发" },
-    "seedBvids": { "label": "种子视频", "placeholder": "BV1xx411c7mD" }
+    "tags": { "label": "喜好标签", "placeholder": "AI 工具, 独立开发" }
   },
   "configGroups": [
     {
@@ -114,7 +107,7 @@
       "id": "taste",
       "title": "内容偏好",
       "order": 3,
-      "properties": ["tags", "seedBvids"]
+      "properties": ["tags"]
     }
   ]
 }

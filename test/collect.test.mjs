@@ -1,43 +1,44 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { chooseSeed, collectNews, collectVideos, isUsableVideo, nextHop, pageGap, toRelatedRefs, NEWS_SITES } from "../src/collect.ts";
+import { collectNews, collectVideos, isUsableVideo, nextHop, pageGap, toRelatedRefs, NEWS_SITES } from "../src/collect.ts";
 import { buildSelectPrompt, buildWritePrompt, parsePick } from "../src/prompts.ts";
 import { resolveConfig } from "../src/config.ts";
 
-const config = resolveConfig({ seedBvids: ["BV1SEED00001"] });
+const config = resolveConfig({});
 const logger = { info: () => {}, warn: () => {} };
 
-/** Stub runner: returns the same video page for every URL, recording calls. */
-function stubRunner(pages) {
-  const calls = [];
-  const runner = {
-    available: () => true,
-    async runPage(url) {
-      calls.push(url);
-      return { status: "ok", value: pages[0] };
-    },
-  };
-  return { runner, calls };
-}
-
-const SEED_PAGE = {
+const HOME_URL = "https://www.bilibili.com/";
+const HOME_PAGE = {
   ok: true,
-  id: "BV1SEED00001",
-  title: "种子视频",
-  related: [
+  url: HOME_URL,
+  videos: [
     { title: "候选甲", url: "https://www.bilibili.com/video/BV1AAAA00001" },
     { title: "候选乙", url: "https://www.bilibili.com/video/BV1BBBB00002" },
   ],
 };
 
-test("collectVideos enforces the daily page budget", async () => {
-  const { runner, calls } = stubRunner([SEED_PAGE]);
+/** Runner: the first URL is the homepage feed, the rest are the given video
+ *  pages in sequence. Records every URL it is asked to load. */
+function seqRunner(pages) {
+  const calls = [];
+  const runner = {
+    available: () => true,
+    async runPage(url) {
+      calls.push(url);
+      if (calls.length === 1) return { status: "ok", value: HOME_PAGE };
+      return { status: "ok", value: pages[calls.length - 2] };
+    },
+  };
+  return { runner, calls };
+}
 
-  // Budget 2 → seed page + first pick only; the second hop is stopped.
+test("collectVideos enforces the daily page budget", async () => {
+  const { runner, calls } = seqRunner([{ ok: true, id: "BV1AAAA00001", title: "甲", related: [] }]);
+
+  // Budget 2 → homepage + first pick only; the next hop is stopped.
   const outcome = await collectVideos({
     config,
-    lastPicks: [],
     runner,
     select: async () => ({ index: 0, fallback: false, reason: "test" }),
     logger,
@@ -54,7 +55,6 @@ test("collectVideos enforces the daily page budget", async () => {
 test("collectVideos keeps partial items when the budget aborts mid-chain", async () => {
   const controller = new AbortController();
   const pages = [
-    SEED_PAGE,
     { ok: true, id: "BV1AAAA00001", title: "甲", related: [] },
     { ok: true, id: "BV1BBBB00002", title: "乙", related: [] },
   ];
@@ -63,17 +63,17 @@ test("collectVideos keeps partial items when the budget aborts mid-chain", async
     available: () => true,
     async runPage(url, _src, signal) {
       calls.push(url);
+      if (calls.length === 1) return { status: "ok", value: HOME_PAGE };
       if (calls.length === 3) {
         controller.abort(new Error("budget elapsed"));
         throw signal.reason ?? new Error("aborted");
       }
-      return { status: "ok", value: pages[calls.length - 1] };
+      return { status: "ok", value: pages[calls.length - 2] };
     },
   };
 
   const outcome = await collectVideos({
     config,
-    lastPicks: [],
     runner,
     select: async () => ({ index: 0, fallback: false, reason: "test" }),
     logger,
@@ -167,10 +167,9 @@ test("collectNews stops the round after two consecutive site failures", async ()
 });
 
 test("collectVideos stops when the budget is already exhausted", async () => {
-  const { runner, calls } = stubRunner([SEED_PAGE]);
+  const { runner, calls } = seqRunner([{ ok: true, id: "BV1AAAA00001", title: "甲", related: [] }]);
   const outcome = await collectVideos({
     config,
-    lastPicks: [],
     runner,
     select: async () => ({ index: 0, fallback: false, reason: "test" }),
     logger,
@@ -202,7 +201,6 @@ test("isUsableVideo rejects Bilibili error pages and broken data", () => {
 
 test("collectVideos retries the first pick on an error page", async () => {
   const pages = [
-    SEED_PAGE,
     { ok: true, id: "BV1AAAA00001", title: "出错啦! - bilibili.com", related: [] },
     { ok: true, id: "BV1BBBB00002", title: "候选乙（真实页）", related: [{ title: "丙", url: "https://www.bilibili.com/video/BV1CCCC00003" }] },
     { ok: true, id: "BV1CCCC00003", title: "丙", related: [] },
@@ -212,13 +210,13 @@ test("collectVideos retries the first pick on an error page", async () => {
     available: () => true,
     async runPage(url) {
       calls.push(url);
-      return { status: "ok", value: pages[calls.length - 1] };
+      if (calls.length === 1) return { status: "ok", value: HOME_PAGE };
+      return { status: "ok", value: pages[calls.length - 2] };
     },
   };
 
   const outcome = await collectVideos({
     config,
-    lastPicks: [],
     runner,
     select: async () => ({ index: 0, fallback: false, reason: "test" }),
     logger,
@@ -231,17 +229,6 @@ test("collectVideos retries the first pick on an error page", async () => {
   assert.equal(outcome.items.length, 2, "retried pick + one chain hop");
   assert.equal(outcome.items[0].item.title, "候选乙（真实页）");
   assert.equal(calls.length, 4);
-});
-
-test("chooseSeed prefers configured seeds, then previous picks, then null", () => {
-  const withSeed = resolveConfig({ seedBvids: ["BV1xx411c7mD", "BV1GJ411x7h7"] });
-  const picked = chooseSeed(withSeed, [], () => 0);
-  assert.equal(picked, "BV1xx411c7mD");
-
-  const bare = resolveConfig({});
-  assert.equal(chooseSeed(bare, ["BV1GJ411x7h7"], () => 0), "BV1GJ411x7h7");
-  assert.equal(chooseSeed(bare, [], () => 0), null);
-  assert.equal(chooseSeed(bare, ["junk"], () => 0), null);
 });
 
 test("toRelatedRefs keeps only BV links with titles", () => {
