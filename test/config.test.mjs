@@ -14,7 +14,7 @@ test("resolveConfig keeps valid overrides", () => {
     agentId: "  work  ",
     accountId: "ops",
     video: { enabled: false, times: ["15:00"], chainLength: 3, candidates: 20 },
-    news: { perSite: 10 },
+    news: { perSite: 10, keep: 5 },
     tags: ["AI", " AI ", ""],
   });
 
@@ -24,6 +24,7 @@ test("resolveConfig keeps valid overrides", () => {
   assert.deepEqual(config.video.times, ["15:00"]);
   assert.equal(config.video.chainLength, 3);
   assert.equal(config.news.perSite, 10);
+  assert.equal(config.news.keep, 5);
   assert.deepEqual(config.tags, ["AI"]);
 });
 
@@ -50,6 +51,12 @@ test("resolveConfig normalizes agentId to lowercase and trims", () => {
   assert.equal(resolveConfig({}).agentId, "main");
 });
 
+test("resolveConfig falls back to the default agentId for invalid ids", () => {
+  assert.equal(resolveConfig({ agentId: "has space" }).agentId, "main");
+  assert.equal(resolveConfig({ agentId: "Bad/Id" }).agentId, "main");
+  assert.equal(resolveConfig({ agentId: "-lead" }).agentId, "main");
+});
+
 test("resolveConfig enforces the fetching limits", () => {
   assert.deepEqual(resolveConfig({}).limits, { pageGapMs: 3_000, pagesPerDay: 30 });
   assert.deepEqual(resolveConfig({ limits: { pageGapMs: 100, pagesPerDay: 999 } }).limits, { pageGapMs: 1_000, pagesPerDay: 100 });
@@ -61,6 +68,15 @@ test("resolveConfig ignores wrong types instead of throwing", () => {
   assert.equal(config.agentId, DEFAULTS.agentId);
   assert.deepEqual(config.tags, []);
   assert.deepEqual(config.video.times, DEFAULTS.video.times);
+});
+
+test("resolveConfig parses per-site news toggles (booleans only)", () => {
+  const config = resolveConfig({ news: { sites: { people: false, qqnews: false, xinhua: "no", cnr: true } } });
+  assert.equal(config.news.sites.people, false);
+  assert.equal(config.news.sites.qqnews, false);
+  assert.equal(config.news.sites.cnr, true);
+  assert.equal("xinhua" in config.news.sites, false, "non-boolean values are dropped");
+  assert.deepEqual(resolveConfig({}).news.sites, {}, "defaults to no explicit toggles (all enabled)");
 });
 
 test("sessionKeyFor binds the configured agent", () => {

@@ -10,7 +10,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 
 > [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
-> selection, and agent-written daily memory — is implemented and unit-tested (112 tests).
+> selection, and agent-written daily memory — is implemented and unit-tested (116 tests).
 > Model calls degrade gracefully when the host has no usable model.
 
 ---
@@ -20,7 +20,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 | Time | What it looks at | What happens |
 | --- | --- | --- |
 | 03:00 | a few videos that catch its eye | buffered |
-| 08:00 | headlines from a few news front pages | buffered |
+| 08:00 | news headlines; the model keeps the interesting ones | buffered |
 | random in 09:00–13:00 | — | buffered material is written to today's memory |
 | 15:00 | a few more videos | buffered |
 | random in 16:00–22:00 | — | buffered material is written to today's memory |
@@ -38,7 +38,7 @@ Best suited for use in mainland China. It depends on no chat channel and sends n
 | Limit | Default | Meaning |
 | --- | --- | --- |
 | Page gap | 3 s | Forced wait between page visits, one domain at a time |
-| Pages per day | 30 | Video rounds take ≤ 1+chainLength pages, news rounds ≤ 5; stop when exhausted |
+| Pages per day | 30 | Video rounds take ≤ 1+chainLength pages, news rounds ≤ 5+keep pages; stop when exhausted |
 | Run budget | 480 s | The whole run is aborted when exceeded; never re-entrant |
 
 ---
@@ -65,9 +65,9 @@ openclaw skills list                                    # should show cloud-glid
 ```bash
 npm install
 npm run build                  # TypeScript → dist/
-npm pack                       # → openclaw-cloud-glide-0.1.6.tgz
+npm pack                       # → openclaw-cloud-glide-0.1.7.tgz
 
-openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.6.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.7.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
 openclaw plugins inspect cloud-glide --runtime --json
 ```
@@ -104,7 +104,8 @@ Every field is schema-validated; invalid values are rejected.
 | `video.candidates` | `40` | Candidate pool fed to the model (5–100) |
 | `news.enabled` | `true` | Turn the news flow on/off |
 | `news.times` | `["08:00"]` | When to read news front pages |
-| `news.perSite` | `40` | Headlines kept per site (5–100) |
+| `news.perSite` | `40` | Headlines harvested per site (5–100) |
+| `news.keep` | `10` | Headlines the model keeps after selection (1–40) |
 | `runMaxMs` | `480000` | Hard budget per run (30 s – 10 min), aborted when exceeded |
 | `limits.pageGapMs` | `3000` | Forced gap between page visits (1–30 s) |
 | `limits.pagesPerDay` | `30` | Daily page budget (5–100); collection stops when exhausted |
@@ -151,7 +152,7 @@ the recommendation feed, then follows related videos from there.
 ## 4. Verification and troubleshooting
 
 ```bash
-npm test                 # 112 unit tests
+npm test                 # 116 unit tests
 npm run build            # type-check + emit dist/
 openclaw plugins doctor  # discovery, loading, compatibility
 openclaw skills list     # should show cloud-glide (ready) — the agent-facing usage notes

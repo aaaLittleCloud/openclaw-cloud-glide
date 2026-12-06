@@ -6,7 +6,7 @@
 
 import type { Config } from "./config.ts";
 import { sessionKeyFor } from "./config.ts";
-import { buildSelectPrompt, buildWritePrompt, parsePick, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
+import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, NEWS_SELECT_SYSTEM_PROMPT, parsePick, parsePicks, SELECT_SYSTEM_PROMPT } from "./prompts.ts";
 import type { BufferItem } from "./state.ts";
 import type { Logger } from "./types.ts";
 
@@ -116,6 +116,68 @@ export async function selectPick(
   return { index: 0, fallback: true, reason: "no completion API available" };
 }
 
+export type NewsSelectResult = { picks: number[]; fallback: boolean; reason: string };
+
+/**
+ * Ask the model to pick up to `keep` interesting headlines from the pool.
+ * Falls back to the first `keep` (in site order) when the host has no usable
+ * model or the answer is unparsable, so the round always keeps collecting.
+ */
+export async function selectNews(
+  api: unknown,
+  config: Config,
+  candidates: { site: string; title: string }[],
+  keep: number,
+  signal?: AbortSignal,
+): Promise<NewsSelectResult> {
+  const fallback = candidates.slice(0, keep).map((_, i) => i);
+  if (!candidates.length) return { picks: [], fallback: true, reason: "no candidates" };
+  const runtime = (api as Api).runtime;
+  const prompt = buildNewsSelectPrompt(candidates, keep);
+
+  const attempts: (() => Promise<{ text: string }>)[] = [];
+  const subagentComplete = runtime?.subagent?.complete;
+  if (typeof subagentComplete === "function") {
+    attempts.push(() =>
+      subagentComplete({
+        agentId: config.agentId,
+        message: prompt,
+        extraSystemPrompt: NEWS_SELECT_SYSTEM_PROMPT,
+        timeoutMs: 60_000,
+        signal,
+      }),
+    );
+  }
+  const llmComplete = runtime?.llm?.complete;
+  if (typeof llmComplete === "function") {
+    attempts.push(() =>
+      llmComplete({
+        purpose: "cloud-glide.news-select",
+        systemPrompt: NEWS_SELECT_SYSTEM_PROMPT,
+        messages: [{ role: "user", content: prompt }],
+        maxTokens: 500,
+        signal,
+      }),
+    );
+  }
+  if (!attempts.length) return { picks: fallback, fallback: true, reason: "no completion API available" };
+
+  for (const attempt of attempts) {
+    try {
+      const result = await attempt();
+      const parsed = parsePicks(result.text, candidates.length, keep);
+      if (parsed === null) return { picks: fallback, fallback: true, reason: "unparsable pick response" };
+      return { picks: parsed.map((p) => p - 1), fallback: false, reason: "selected by model" };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      if (attempt === attempts[attempts.length - 1]) {
+        return { picks: fallback, fallback: true, reason: error instanceof Error ? error.message : String(error) };
+      }
+    }
+  }
+  return { picks: fallback, fallback: true, reason: "no completion API available" };
+}
+
 function videoForPrompt(item: Record<string, unknown>): {
   title: string;
   url?: string;
@@ -145,7 +207,7 @@ export type WriteOutcome =
 /** Stable content hash so retried submissions share one idempotency key. */
 export function itemsHash(items: BufferItem[]): string {
   const summary = items
-    .map((i) => (i.kind === "video" ? `v${String(i.item.id ?? i.item.title ?? "")}` : `n${i.site}`))
+    .map((i) => (i.kind === "video" ? `v${String(i.item.id ?? i.item.title ?? "")}` : `n${i.site}:${i.title}:${i.url}`))
     .sort()
     .join(",");
   let h = 5381;
@@ -154,8 +216,9 @@ export function itemsHash(items: BufferItem[]): string {
 }
 
 /**
- * Hand the buffered material to the bound agent's subagent run, which writes
- * today's memory file with its own tools. The plugin itself never writes.
+ * Hand the buffered material to the bound agent's subagent run. The subagent
+ * runs tool-less and records the memory through this plugin's restricted
+ * `cloud_glide_write_memory` tool.
  *
  * "ok" means the run actually finished (confirmed via waitForRun); the caller
  * may clear the buffer only then. "unconfirmed" means admitted but not yet
@@ -182,7 +245,7 @@ export async function writeMemory(params: {
     .map((i) => ({ ...videoForPrompt(i.item), picked: i.picked === true, at: i.at }));
   const news = items
     .filter((i): i is Extract<BufferItem, { kind: "news" }> => i.kind === "news")
-    .map((i) => ({ site: i.site, headlines: i.headlines, at: i.at }));
+    .map((i) => ({ site: i.site, title: i.title, url: i.url, summary: i.summary, at: i.at }));
 
   const message = buildWritePrompt({ when, agentId: config.agentId, videos, news });
   // The date is part of the key: identical material on a different day must

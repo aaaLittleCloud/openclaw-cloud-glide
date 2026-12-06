@@ -18,9 +18,8 @@ export type StatusContext = {
 };
 
 /**
- * `cloud_glide_status` — reports configuration plus the last known schedule
- * state. `implemented` stays explicit so nobody mistakes a partial build for
- * a fully working collector.
+ * `cloud_glide_status` — reports configuration, the last known schedule state,
+ * and today's counters.
  */
 export function createStatusTool(config: Config, context: StatusContext = {}) {
   const { getState, persistent, hostAgents } = context;
@@ -33,6 +32,10 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
     async execute() {
       const state = getState?.();
       const next = state?.next ?? null;
+
+      const disabledNewsSites = Object.entries(config.news.sites)
+        .filter(([, enabled]) => enabled === false)
+        .map(([id]) => id);
 
       // The selected agent, checked against the host roster when it is readable.
       const available = hostAgents?.available ?? [];
@@ -52,7 +55,7 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
 
       const details = {
         plugin: "cloud-glide",
-        stage: "collection",
+        stage: "active",
         agent: {
           agentId: config.agentId,
           accountId: config.accountId,
@@ -65,7 +68,7 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
         budget: { runMaxMs: config.runMaxMs },
         schedule: {
           video: { enabled: config.video.enabled, times: config.video.times, chainLength: config.video.chainLength },
-          news: { enabled: config.news.enabled, times: config.news.times, perSite: config.news.perSite },
+          news: { enabled: config.news.enabled, times: config.news.times, perSite: config.news.perSite, disabledSites: disabledNewsSites },
         },
         filters: { tags: config.tags },
         state: state
@@ -91,7 +94,7 @@ export function createStatusTool(config: Config, context: StatusContext = {}) {
           ? `页面：今日 ${state.counters.pages}/${config.limits.pagesPerDay}（间隔 ${Math.round(config.limits.pageGapMs / 1000)} 秒）`
           : `页面：上限 ${config.limits.pagesPerDay}/天（间隔 ${Math.round(config.limits.pageGapMs / 1000)} 秒）`,
         `视频：${config.video.enabled ? "开" : "关"}｜${config.video.times.join("、")}｜每次 ${config.video.chainLength} 个`,
-        `新闻：${config.news.enabled ? "开" : "关"}｜${config.news.times.join("、")}｜每站 ${config.news.perSite} 条`,
+        `新闻：${config.news.enabled ? "开" : "关"}｜${config.news.times.join("、")}｜每站 ${config.news.perSite} 条${disabledNewsSites.length ? `｜已禁用：${disabledNewsSites.join("、")}` : ""}`,
         `标签：${config.tags.length ? config.tags.join("、") : "（未设置）"}`,
         `起点：主页推荐流`,
         next

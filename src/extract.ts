@@ -142,3 +142,38 @@ export const NEWS_EXTRACT_FN = `async () => {
   }
   return { ok: true, url: location.href, headlines: rows };
 }`;
+
+export type ExtractedArticle = { ok: boolean; url: string; summary: string };
+
+/**
+ * News article page: the first ~300 characters of the main body. Picks the
+ * most likely content container, falling back to the whole page text. Text
+ * only — never touches any media.
+ */
+export const ARTICLE_EXTRACT_FN = `async () => {
+  try { await new Promise((r) => setTimeout(r, 1500)); } catch {}
+  try { document.querySelectorAll("video").forEach((v) => { v.pause(); }); } catch {}
+
+  const pick = (...selectors) => {
+    for (const sel of selectors) {
+      const el = document.querySelector(sel);
+      if (el && el.textContent && el.textContent.trim().length > 40) return el.textContent;
+    }
+    return "";
+  };
+
+  const body = pick(
+    "article",
+    ".article-content",
+    ".article_body",
+    ".article",
+    "#article",
+    ".content",
+    "#content",
+    "[class*='article']",
+    "[class*='content']",
+  ) || (document.body ? document.body.textContent : "");
+
+  const summary = (body || "").replace(/\\s+/g, " ").trim().slice(0, 300);
+  return { ok: true, url: location.href, summary };
+}`;

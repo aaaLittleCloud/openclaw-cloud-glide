@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isValidMemoryDate } from "../src/memory-writer.ts";
+import { createMemoryWriterTool, isValidMemoryDate } from "../src/memory-writer.ts";
 
 test("isValidMemoryDate accepts real YYYY-MM-DD dates", () => {
   assert.equal(isValidMemoryDate("2026-12-06"), true);
@@ -17,4 +17,19 @@ test("isValidMemoryDate rejects malformed or impossible dates", () => {
   assert.equal(isValidMemoryDate(""), false);
   assert.equal(isValidMemoryDate(20261206), false);
   assert.equal(isValidMemoryDate(null), false);
+});
+
+test("cloud_glide_write_memory rejects future dates", async () => {
+  const tool = createMemoryWriterTool({
+    api: {},
+    config: { agentId: "main" },
+    logger: { info: () => {}, warn: () => {} },
+  });
+  const future = new Date();
+  future.setDate(future.getDate() + 2);
+  const pad = (n) => String(n).padStart(2, "0");
+  const date = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}`;
+
+  const result = await tool.execute("id", { date, content: "x" });
+  assert.equal(result.details.reason, "future date");
 });

@@ -8,7 +8,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 你不用做任何事，打开它，它就像给你的 agent 装了一个"每天自动刷手机 + 写日记"的小闹钟。
 
 > [!NOTE]
-> 当前版本：0.1.6。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
+> 当前版本：0.1.7。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
 
 ---
 
@@ -18,7 +18,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 
 ```
 03:00           醒一次，看 5 个视频（标题、简介、评论）
-08:00           醒一次，逛 5 个新闻网站首页，读标题
+08:00           醒一次，逛 5 个新闻网站首页，读标题，挑感兴趣的看摘要
 09:00–13:00     随机一个时刻，把攒下的见闻写进今天的日记
 15:00           再醒一次，看 5 个视频
 16:00–22:00     随机一个时刻，把下午攒的见闻再写一次
@@ -26,7 +26,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 
 - 它看的"视频"只是**网页上的文字**：标题、简介、标签、页面里已经显示出来的评论。
   **它从不播放视频，也从不下载任何视频内容。**
-- 看新闻只看**首页标题**，不点进文章。
+- 看新闻先抓**首页标题**，再让模型挑出感兴趣的（默认 10 条）；官方媒体站点（人民网 / 新华网 / 央广网）会点进文章抓一段摘要，其余只记标题。
 - 日记落在绑定 agent 工作区的 `memory/YYYY-MM-DD.md`：写日记的 subagent 不带任何工具，只能调用插件唯一一个受限工具 `cloud_glide_write_memory`，把清洗后的文字追加到这一个文件。
 
 **为什么分"看"和"写"两步？** 先看后写，写之前必检查缓冲区：如果还没看过任何东西，
@@ -99,7 +99,7 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 填了一个不存在的 id 不会崩，但会让你看到一个 ⚠️ 提示——问 agent 一句
 "用 `cloud_glide_status` 查一下状态"就能看到宿主可用的 agent 名单，照着改即可。
 
-其余配置都是可选的：时间表、每天看几个视频、页面上限等，面板里都有中文说明。
+其余配置都是可选的：时间表、每天看几个视频、选几条新闻、页面上限等，面板里都有中文说明。
 
 ---
 
@@ -110,7 +110,7 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 ```
 绑定 agent：main
 视频：开｜03:00、15:00｜每次 5 个
-新闻：开｜08:00｜每站 40 条
+新闻：开｜08:00｜每站 40 条｜选 10 条
 页面：今日 4/30（间隔 3 秒）
 下一次：采集 15:00
 今日：采集 1 次、写入 0 次、待写 3 条
@@ -181,9 +181,9 @@ openclaw config set plugins.entries.cloud-glide.config.agentId main
 
 ```bash
 npm install && npm run build && npm pack
-openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.6.tgz --force --accept-capabilities
+openclaw plugins install npm-pack:./openclaw-cloud-glide-0.1.7.tgz --force --accept-capabilities
 openclaw plugins enable cloud-glide
-npm test   # 112 个单元测试
+npm test   # 116 个单元测试
 ```
 
 > [!WARNING]

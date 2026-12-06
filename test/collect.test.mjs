@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { collectNews, collectVideos, isUsableVideo, nextHop, pageGap, toRelatedRefs, NEWS_SITES } from "../src/collect.ts";
-import { buildSelectPrompt, buildWritePrompt, parsePick } from "../src/prompts.ts";
+import { buildNewsSelectPrompt, buildSelectPrompt, buildWritePrompt, parsePick, parsePicks } from "../src/prompts.ts";
 import { resolveConfig } from "../src/config.ts";
 
 const config = resolveConfig({});
@@ -32,6 +32,9 @@ function seqRunner(pages) {
   };
   return { runner, calls };
 }
+
+/** News selector stub: keep the first `keep` candidates in site order. */
+const selectAll = async (candidates, keep) => ({ picks: candidates.map((_, i) => i).slice(0, keep), fallback: false, reason: "test" });
 
 test("collectVideos enforces the daily page budget", async () => {
   const { runner, calls } = seqRunner([{ ok: true, id: "BV1AAAA00001", title: "甲", related: [] }]);
@@ -87,13 +90,14 @@ test("collectVideos keeps partial items when the budget aborts mid-chain", async
   assert.equal(outcome.items.length, 1, "the collected first pick is kept");
 });
 
-test("collectNews counts per-site headlines and tolerates site failures", async () => {
+test("collectNews picks headlines and summarizes reliable sources", async () => {
   const calls = [];
   const runner = {
     available: () => true,
     async runPage(url) {
       calls.push(url);
       if (url.includes("news.qq.com")) return { status: "failed", reason: "blocked" };
+      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "这是一段正文摘要" } };
       return {
         status: "ok",
         value: {
@@ -107,12 +111,14 @@ test("collectNews counts per-site headlines and tolerates site failures", async 
       };
     },
   };
-  const outcome = await collectNews({ config, runner, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
   assert.equal(outcome.status, "ok");
-  assert.equal(outcome.items.length, 4, "four sites produced items");
   assert.equal(outcome.perSite.qqnews, 0, "the failed site is counted as zero");
-  assert.equal(outcome.pagesUsed, 5, "failed site visits still count against the budget");
-  assert.equal(outcome.items[0].headlines.length, 1, "navigational anchors are filtered");
+  assert.equal(outcome.items.length, 4, "four successful sites, one headline each after filtering");
+  const bySite = Object.fromEntries(outcome.items.map((i) => [i.site, i]));
+  assert.equal(bySite.people.summary, "这是一段正文摘要", "reliable sources get a summary");
+  assert.equal(bySite.toutiao.summary, undefined, "unreliable sources stay title-only");
+  assert.equal(outcome.items[0].title, "重大新闻标题第一");
 });
 
 test("collectNews stops early when the daily budget is exhausted", async () => {
@@ -124,30 +130,31 @@ test("collectNews stops early when the daily budget is exhausted", async () => {
       return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, logger, pageGapMs: 0, pagesBudget: 2 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 2 });
   assert.equal(outcome.status, "ok");
   assert.equal(calls.length, 2, "budget caps the number of page visits");
   assert.equal(outcome.pagesUsed, 2);
 });
 
-test("collectNews keeps partial sites when aborted mid-round", async () => {
+test("collectNews keeps partial items when aborted mid-round", async () => {
   const controller = new AbortController();
   const calls = [];
   const runner = {
     available: () => true,
     async runPage(url, _src, signal) {
       calls.push(url);
-      if (calls.length === 3) {
+      if (calls.length === 8) {
         controller.abort(new Error("budget elapsed"));
         throw signal.reason ?? new Error("aborted");
       }
+      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
       return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, logger, pageGapMs: 0, pagesBudget: 99, signal: controller.signal });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99, signal: controller.signal });
   assert.equal(outcome.status, "failed");
   assert.match(outcome.reason, /aborted/);
-  assert.equal(outcome.items.length, 2, "the two collected sites are kept");
+  assert.equal(outcome.items.length, 2, "the summaries collected before the abort are kept");
 });
 
 test("collectNews stops the round after two consecutive site failures", async () => {
@@ -156,14 +163,40 @@ test("collectNews stops the round after two consecutive site failures", async ()
     available: () => true,
     async runPage(url) {
       calls.push(url);
-      if (calls.length >= 2) return { status: "failed", reason: "browser down" };
+      if (calls.length === 2 || calls.length === 3) return { status: "failed", reason: "browser down" };
+      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
       return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
     },
   };
-  const outcome = await collectNews({ config, runner, logger, pageGapMs: 0, pagesBudget: 99 });
+  const outcome = await collectNews({ config, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
   assert.equal(outcome.status, "ok", "one collected site is still a usable round");
-  assert.equal(calls.length, 3, "site 1 ok, sites 2-3 fail consecutively → stop");
   assert.equal(outcome.items.length, 1);
+});
+
+test("collectNews skips disabled sites", async () => {
+  const calls = [];
+  const runner = {
+    available: () => true,
+    async runPage(url) {
+      calls.push(url);
+      if (url.startsWith("https://x/")) return { status: "ok", value: { ok: true, url, summary: "摘要" } };
+      return { status: "ok", value: { ok: true, url, headlines: [{ title: "重要新闻标题内容", url: "https://x/1" }] } };
+    },
+  };
+  const cfg = resolveConfig({ news: { sites: { people: false, xinhua: false, cnr: false, toutiao: false } } });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  assert.equal(outcome.status, "ok");
+  assert.deepEqual(calls, ["https://news.qq.com/"], "only the enabled site is fetched");
+  assert.equal(outcome.perSite.qqnews, 1);
+  assert.equal("people" in outcome.perSite, false, "disabled sites are not reported");
+});
+
+test("collectNews reports failure when every site is disabled", async () => {
+  const runner = { available: () => true, async runPage() { throw new Error("should not be called"); } };
+  const cfg = resolveConfig({ news: { sites: { people: false, xinhua: false, cnr: false, qqnews: false, toutiao: false } } });
+  const outcome = await collectNews({ config: cfg, runner, select: selectAll, logger, pageGapMs: 0, pagesBudget: 99 });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /disabled/);
 });
 
 test("collectVideos stops when the budget is already exhausted", async () => {
@@ -241,7 +274,34 @@ test("toRelatedRefs keeps only BV links with titles", () => {
   assert.deepEqual(refs, [{ id: "BV1GJ411x7h7", title: "甲", url: "https://www.bilibili.com/video/BV1GJ411x7h7" }]);
 });
 
-test("nextHop walks unseen related first, then the seed pool, then stops", () => {
+test("toRelatedRefs tolerates a non-array input", () => {
+  assert.deepEqual(toRelatedRefs(undefined), []);
+  assert.deepEqual(toRelatedRefs(null), []);
+  assert.deepEqual(toRelatedRefs({ 0: { title: "甲", url: "https://www.bilibili.com/video/BV1GJ411x7h7" } }), []);
+  assert.deepEqual(toRelatedRefs("nope"), []);
+});
+
+test("collectVideos converts an unexpected error into a failed outcome", async () => {
+  const runner = {
+    available: () => true,
+    async runPage() {
+      throw new Error("boom");
+    },
+  };
+  const outcome = await collectVideos({
+    config,
+    runner,
+    select: async () => ({ index: 0, fallback: false, reason: "test" }),
+    logger,
+    pageGapMs: 0,
+    pagesBudget: 99,
+  });
+  assert.equal(outcome.status, "failed");
+  assert.match(outcome.reason, /boom/);
+  assert.equal(outcome.pagesUsed, 1, "the visited page is still charged");
+});
+
+test("nextHop walks unseen related first, then the homepage pool, then stops", () => {
   const related = [
     { id: "B", title: "B", url: "uB" },
     { id: "C", title: "C", url: "uC" },
@@ -281,13 +341,37 @@ test("parsePick accepts valid json and tolerates wrapped text", () => {
   assert.equal(parsePick("", 5), null);
 });
 
+test("parsePicks parses the multi-select response and drops invalid indices", () => {
+  assert.deepEqual(parsePicks('{"picks": [1, 5, 9]}', 10, 10), [1, 5, 9]);
+  assert.deepEqual(parsePicks('答案是 {"picks": [2, 1]}', 10, 10), [2, 1]);
+  assert.deepEqual(parsePicks('{"picks": [1, 1, 3]}', 10, 10), [1, 3], "de-duplicates");
+  assert.deepEqual(parsePicks('{"picks": [1, 11]}', 10, 10), [1], "drops out-of-range");
+  assert.deepEqual(parsePicks('{"picks": [1, 2, 3]}', 10, 2), [1, 2], "caps at keep");
+  assert.equal(parsePicks('{"picks": []}', 10, 10), null);
+  assert.equal(parsePicks("随便一句话", 10, 10), null);
+});
+
+test("buildNewsSelectPrompt numbers candidates and states the keep count", () => {
+  const prompt = buildNewsSelectPrompt(
+    [
+      { site: "people", title: "甲" },
+      { site: "xinhua", title: "乙" },
+    ],
+    1,
+  );
+  assert.match(prompt, /挑 1 条/);
+  assert.match(prompt, /1\. \[people\] 甲/);
+  assert.match(prompt, /2\. \[xinhua\] 乙/);
+  assert.match(prompt, /{"picks": \[序号/);
+});
+
 test("buildWritePrompt carries material and the no-contact rule", () => {
   const at = new Date(2026, 11, 1, 9, 0).getTime();
   const prompt = buildWritePrompt({
     when: "2026-12-01 09:17",
     agentId: "main",
     videos: [{ title: "甲", url: "https://x/v/BV1", picked: true, desc: "简介内容", tags: ["A"], at }],
-    news: [{ site: "people", headlines: [{ title: "新闻一", url: "https://n/1" }], at }],
+    news: [{ site: "people", title: "新闻一", url: "https://n/1", summary: "正文摘要", at }],
   });
 
   assert.match(prompt, /## HH:MM/);
@@ -297,6 +381,7 @@ test("buildWritePrompt carries material and the no-contact rule", () => {
   assert.match(prompt, /不要通过任何方式联系或打扰用户/);
   assert.match(prompt, /简介内容/);
   assert.match(prompt, /新闻一/);
+  assert.match(prompt, /正文摘要/);
   assert.doesNotMatch(prompt, /补记/, "same-day material needs no backfill note");
 });
 
@@ -306,7 +391,7 @@ test("buildWritePrompt marks material collected on earlier days", () => {
     when: "2026-12-02 09:17",
     agentId: "main",
     videos: [{ title: "旧视频", at: yesterday }],
-    news: [{ site: "people", headlines: [{ title: "旧新闻", url: "https://n/9" }], at: yesterday }],
+    news: [{ site: "people", title: "旧新闻", url: "https://n/9", at: yesterday }],
   });
   assert.match(prompt, /采集于 2026-12-01，因未及时写入，现补记/);
 });

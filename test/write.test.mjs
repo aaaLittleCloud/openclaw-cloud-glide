@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { itemsHash, selectPick, writeMemory } from "../src/write.ts";
+import { itemsHash, selectNews, selectPick, writeMemory } from "../src/write.ts";
 import { resolveConfig } from "../src/config.ts";
 
 const config = resolveConfig({ agentId: "main" });
@@ -129,4 +129,28 @@ test("itemsHash is stable for identical material", () => {
   const a = [{ kind: "video", at: 1, item: { id: "BV1" } }];
   const b = [{ kind: "video", at: 2, item: { id: "BV1" } }];
   assert.equal(itemsHash(a), itemsHash(b), "hash ignores timestamps, so retries share a key");
+});
+
+test("selectNews falls back to the first keep candidates when the model fails", async () => {
+  const api = { runtime: { llm: { complete: async () => { throw new Error("no model"); } } } };
+  const result = await selectNews(
+    api,
+    config,
+    [{ site: "people", title: "甲" }, { site: "xinhua", title: "乙" }, { site: "cnr", title: "丙" }],
+    2,
+  );
+  assert.deepEqual(result.picks, [0, 1]);
+  assert.equal(result.fallback, true);
+});
+
+test("selectNews parses the model's multi-select answer", async () => {
+  const api = { runtime: { llm: { complete: async () => ({ text: '{"picks": [1, 3]}' }) } } };
+  const result = await selectNews(
+    api,
+    config,
+    [{ site: "people", title: "甲" }, { site: "xinhua", title: "乙" }, { site: "cnr", title: "丙" }],
+    2,
+  );
+  assert.deepEqual(result.picks, [0, 2]);
+  assert.equal(result.fallback, false);
 });

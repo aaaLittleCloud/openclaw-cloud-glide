@@ -15,7 +15,9 @@ export type NewsBufferItem = {
   kind: "news";
   at: number;
   site: string;
-  headlines: { title: string; url: string }[];
+  title: string;
+  url: string;
+  summary?: string;
 };
 
 export type BufferItem = (VideoBufferItem | NewsBufferItem) & {
@@ -126,13 +128,26 @@ function isValidLease(lease: unknown): lease is PersistedState["lease"] {
   return typeof l.instanceId === "string" && typeof l.atMs === "number" && typeof l.startedAt === "number";
 }
 
+/** Structural validation so a malformed persisted entry can never reach a prompt. */
+function isValidBufferItem(b: unknown): b is BufferItem {
+  if (!b || typeof b !== "object") return false;
+  const rec = b as Record<string, unknown>;
+  if (rec.kind === "video") {
+    return typeof rec.at === "number" && Boolean(rec.item) && typeof rec.item === "object";
+  }
+  if (rec.kind === "news") {
+    return typeof rec.at === "number" && typeof rec.title === "string" && typeof rec.url === "string";
+  }
+  return false;
+}
+
 /** Identity key for buffer deduplication across instances. */
 function bufferItemKey(item: BufferItem): string {
   if (item.kind === "video") {
     const record = item.item ?? {};
     return `v:${String((record as Record<string, unknown>).id ?? "")}:${item.at}`;
   }
-  return `n:${item.site}:${item.at}`;
+  return `n:${item.site}:${item.url}`;
 }
 
 /**
@@ -155,14 +170,21 @@ export function mergeStates(mine: PersistedState, fresh: PersistedState): Persis
     buffer.push(item);
   }
 
+  // Counters are daily; only max them when both snapshots refer to the same
+  // local day. Across a midnight boundary the newer snapshot's day wins, so
+  // yesterday's totals can never leak into today.
+  const sameDay = mine.date === fresh.date;
+  const counter = (pick: (c: PersistedState["counters"]) => number): number =>
+    sameDay ? Math.max(pick(mine.counters), pick(fresh.counters)) : pick(freshIsNewer ? fresh.counters : mine.counters);
+
   return {
     ...mine,
     date: freshIsNewer ? fresh.date : mine.date,
     counters: {
-      browse: Math.max(mine.counters.browse, fresh.counters.browse),
-      write: Math.max(mine.counters.write, fresh.counters.write),
-      pages: Math.max(mine.counters.pages, fresh.counters.pages),
-      dropped: Math.max(mine.counters.dropped, fresh.counters.dropped),
+      browse: counter((c) => c.browse),
+      write: counter((c) => c.write),
+      pages: counter((c) => c.pages),
+      dropped: counter((c) => c.dropped),
     },
     buffer,
     next: (fresh.next?.atMs ?? 0) > (mine.next?.atMs ?? 0) ? fresh.next : mine.next,
@@ -215,10 +237,7 @@ export function createState(
             // Defensive buffer validation: a malformed persisted entry must
             // never survive into write prompts (where it would throw forever).
             const rawBuffer = Array.isArray(value.buffer) ? value.buffer : [];
-            const validBuffer = rawBuffer.filter(
-              (b): b is BufferItem =>
-                Boolean(b) && typeof b === "object" && ((b as BufferItem).kind === "video" || (b as BufferItem).kind === "news"),
-            );
+            const validBuffer = rawBuffer.filter(isValidBufferItem);
             const migratedDropped = rawBuffer.length - validBuffer.length;
             current = rollOver(
               {
@@ -272,8 +291,9 @@ export function createState(
             } catch {
               // lookup failure → fall through and write our own snapshot
             }
-            await store!.register(KEY, { ...current, instanceId, wroteAt: Date.now() });
-            lastKnownWroteAt = Date.now();
+            const nowMs = Date.now();
+            await store!.register(KEY, { ...current, instanceId, wroteAt: nowMs });
+            lastKnownWroteAt = nowMs;
           })(),
           new Promise<never>((_, reject) => setTimeout(() => reject(new Error("keyed store flush timed out")), 5_000)),
         ]);

@@ -58,6 +58,30 @@ test("handle.hydrate drops a corrupted next record", async () => {
   assert.equal(handle.get().next, null);
 });
 
+test("handle.hydrate drops malformed buffer items", async () => {
+  const memory = new Map();
+  const store = {
+    lookup: async (key) => memory.get(key),
+    register: async (key, value) => memory.set(key, value),
+  };
+  await store.register("state", {
+    date: localDate(NOW),
+    counters: {},
+    buffer: [
+      { kind: "video", at: NOW, item: { id: "BV1GJ411x7h7" } },         // valid
+      { kind: "video", at: NOW },                                         // missing item
+      { kind: "news", at: NOW, title: "t", url: "https://example.com" },  // valid
+      { kind: "news", at: NOW, title: "t" },                              // missing url
+      { kind: "bogus", at: NOW },                                         // unknown kind
+      "not-an-object",
+    ],
+  });
+
+  const handle = createState(NOW, () => store);
+  await handle.hydrate();
+  assert.equal(handle.get().buffer.length, 2, "only structurally valid items survive");
+});
+
 test("handle.hydrate tolerates a missing store value", async () => {
   const handle = createState(NOW, () => ({ lookup: async () => undefined, register: async () => {} }));
   await handle.hydrate();
@@ -135,6 +159,27 @@ test("mergeStates prefers the further-future schedule and preserves an external 
   const merged = mergeStates(mine, fresh);
   assert.equal(merged.next.atMs, 5000, "further-future schedule wins");
   assert.deepEqual(merged.lease, fresh.lease, "an external in-flight lease is preserved");
+});
+
+test("mergeStates does not carry counters across a midnight boundary", () => {
+  const yesterday = localDate(NOW - 24 * 3600_000);
+  const mine = {
+    ...emptyState(NOW),
+    instanceId: "a",
+    wroteAt: 100,
+    date: yesterday,
+    counters: { browse: 9, write: 3, pages: 40, dropped: 2 },
+  };
+  const fresh = {
+    ...emptyState(NOW),
+    instanceId: "b",
+    wroteAt: 200,
+    date: localDate(NOW),
+    counters: { browse: 1, write: 0, pages: 2, dropped: 0 },
+  };
+  const merged = mergeStates(mine, fresh);
+  assert.equal(merged.date, localDate(NOW), "the newer snapshot's day wins");
+  assert.deepEqual(merged.counters, { browse: 1, write: 0, pages: 2, dropped: 0 }, "yesterday's totals do not leak into today");
 });
 
 test("flush merges instead of clobbering a fresher record from another instance", async () => {

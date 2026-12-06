@@ -147,6 +147,12 @@ export function createBrowserRunner(api: unknown, logger: Logger): BrowserRunner
       const ev = await call(buildEvaluateArgs(extractSource), signal);
       if (ev.status !== "ok") return ev;
       const value = evaluateValue((ev as { value: unknown }).value);
+      // Extraction must yield a plain object. Null, arrays or primitives mean
+      // the injected function threw, was replaced by the page, or the CLI
+      // returned a non-`{result}` shape — treat all of those as failures.
+      if (value === null || typeof value !== "object" || Array.isArray(value)) {
+        return { status: "failed", reason: "page extraction returned no object" };
+      }
       logger.info(`cloud-glide: extracted page ${url}`);
       return { status: "ok", value: value as T };
     },

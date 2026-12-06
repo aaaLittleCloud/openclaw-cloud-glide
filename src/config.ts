@@ -13,7 +13,7 @@ export type Config = {
   runMaxMs: number;
   limits: { pageGapMs: number; pagesPerDay: number };
   video: Schedule & { chainLength: number; candidates: number };
-  news: Schedule & { perSite: number };
+  news: Schedule & { perSite: number; keep: number; sites: Record<string, boolean> };
   tags: string[];
 };
 
@@ -23,7 +23,7 @@ export const DEFAULTS: Config = {
   runMaxMs: 480_000,
   limits: { pageGapMs: 3_000, pagesPerDay: 30 },
   video: { enabled: true, times: ["03:00", "15:00"], chainLength: 5, candidates: 40 },
-  news: { enabled: true, times: ["08:00"], perSite: 40 },
+  news: { enabled: true, times: ["08:00"], perSite: 40, keep: 10, sites: {} },
   tags: [],
 };
 
@@ -38,7 +38,16 @@ function asBoolean(value: unknown, fallback: boolean): boolean {
 }
 
 function asInteger(value: unknown, fallback: number, min: number, max: number): number {
-  const n = typeof value === "number" ? value : Number(value);
+  // Only real numbers and non-empty numeric strings are usable; an empty
+  // string, null, boolean, array or object is "missing", not zero.
+  let n: number;
+  if (typeof value === "number") {
+    n = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    n = Number(value);
+  } else {
+    n = NaN;
+  }
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.trunc(n)));
 }
@@ -58,6 +67,16 @@ function asStringList(value: unknown): string[] {
   return [...new Set(value.filter((v): v is string => typeof v === "string").map((v) => v.trim()).filter(Boolean))];
 }
 
+/** Per-site news toggles: keep only boolean values; a missing key means enabled. */
+function asBoolMap(value: unknown): Record<string, boolean> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const out: Record<string, boolean> = {};
+  for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof v === "boolean") out[key] = v;
+  }
+  return out;
+}
+
 /** Merge raw plugin config over defaults, dropping anything unusable. */
 export function resolveConfig(raw: unknown): Config {
   const input = (raw ?? {}) as Record<string, unknown>;
@@ -65,8 +84,12 @@ export function resolveConfig(raw: unknown): Config {
   const news = (input.news ?? {}) as Record<string, unknown>;
   const limits = (input.limits ?? {}) as Record<string, unknown>;
 
+  const agentId = asString(input.agentId, DEFAULTS.agentId).trim().toLowerCase();
+
   return {
-    agentId: asString(input.agentId, DEFAULTS.agentId).trim().toLowerCase(),
+    // Never let an unusable id through: an invalid agentId would make every
+    // write tick throw in sessionKeyFor(), silently losing all memory writes.
+    agentId: isValidAgentId(agentId) ? agentId : DEFAULTS.agentId,
     accountId: typeof input.accountId === "string" ? input.accountId.trim() : DEFAULTS.accountId,
     runMaxMs: asInteger(input.runMaxMs, DEFAULTS.runMaxMs, 30_000, 600_000),
     limits: {
@@ -83,6 +106,8 @@ export function resolveConfig(raw: unknown): Config {
       enabled: asBoolean(news.enabled, DEFAULTS.news.enabled),
       times: normalizeTimes(news.times, DEFAULTS.news.times),
       perSite: asInteger(news.perSite, DEFAULTS.news.perSite, 5, 100),
+      keep: asInteger(news.keep, DEFAULTS.news.keep, 1, 40),
+      sites: asBoolMap(news.sites),
     },
     tags: asStringList(input.tags),
   };

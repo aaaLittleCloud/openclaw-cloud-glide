@@ -27,19 +27,24 @@ export async function withBudget<T>(
   });
 
   const workPromise = work(controller.signal);
-  const raced = await Promise.race([workPromise, expired]);
-  if (timer) clearTimeout(timer);
+  try {
+    const raced = await Promise.race([workPromise, expired]);
 
-  if (raced === TIMEOUT) {
-    // The aborted work settles later; swallow its rejection so it cannot
-    // surface as an unhandledRejection after this tick already reported.
-    // The caller can await `pending` for a short convergence window so the
-    // tick's late merges land before the state is flushed.
-    const pending = workPromise.then(
-      () => undefined,
-      () => undefined,
-    );
-    return { status: "timeout", elapsedMs: Date.now() - startedAt, pending };
+    if (raced === TIMEOUT) {
+      // The aborted work settles later; swallow its rejection so it cannot
+      // surface as an unhandledRejection after this tick already reported.
+      // The caller can await `pending` for a short convergence window so the
+      // tick's late merges land before the state is flushed.
+      const pending = workPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      return { status: "timeout", elapsedMs: Date.now() - startedAt, pending };
+    }
+    return { status: "ok", value: raced as T };
+  } finally {
+    // Always release the timer, including when `work` rejects before the
+    // budget elapses, so no dangling abort can fire after this call returns.
+    if (timer) clearTimeout(timer);
   }
-  return { status: "ok", value: raced as T };
 }

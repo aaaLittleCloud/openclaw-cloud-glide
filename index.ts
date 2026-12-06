@@ -9,8 +9,8 @@ import { createStatusTool } from "./src/tools.ts";
 /**
  * CloudGlide host entry.
  *
- * Registration stays cheap: config, state handle, one tool, one service.
- * The service schedules ticks; it does not fetch anything yet.
+ * Registration stays cheap: config, state handle, two tools (status + the
+ * restricted memory writer) and one scheduler service.
  */
 export default definePluginEntry({
   id: "cloud-glide",

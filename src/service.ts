@@ -4,7 +4,7 @@ import { collectNews, collectVideos } from "./collect.ts";
 import { withBudget } from "./budget.ts";
 import { browseSlots, formatClock, formatWhen, minutesOf, planNext, type Planned } from "./schedule.ts";
 import { rollOver, trimBuffer, type BufferItem, type StateHandle } from "./state.ts";
-import { selectPick, writeMemory } from "./write.ts";
+import { selectNews, selectPick, writeMemory } from "./write.ts";
 
 import type { Logger } from "./types.ts";
 
@@ -95,7 +95,12 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       const minute = minutesOf(formatClock(plan.atMs));
       for (const slot of browseSlots(config)) {
         if (slot.flow !== plan.flow && slot.minutes === minute) {
-          pendingQueue.push({ kind: "browse", flow: slot.flow, atMs: plan.atMs, label: slot.flow });
+          const alreadyQueued = pendingQueue.some(
+            (q) => q.kind === "browse" && q.flow === slot.flow && q.atMs === plan.atMs,
+          );
+          if (!alreadyQueued) {
+            pendingQueue.push({ kind: "browse", flow: slot.flow, atMs: plan.atMs, label: slot.flow });
+          }
         }
       }
     }
@@ -156,9 +161,21 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         try {
           const outcome = await Promise.race([
             wait({ runId, timeoutMs: 10_000 }),
+            // Own hard timeout: even if the host ignores `timeoutMs`, this
+            // phase can never hang a tick (the claim is simply kept).
             new Promise<never>((_, reject) => {
-              if (signal?.aborted) reject(signal.reason);
-              else signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+              let timer: ReturnType<typeof setTimeout>;
+              const onAbort = () => {
+                clearTimeout(timer);
+                reject(signal?.reason ?? new Error("aborted"));
+              };
+              timer = setTimeout(() => {
+                signal?.removeEventListener("abort", onAbort);
+                reject(new Error("reconcile wait timed out"));
+              }, 15_000);
+              timer.unref?.();
+              if (signal?.aborted) onAbort();
+              else signal?.addEventListener("abort", onAbort, { once: true });
             }),
           ]);
           if (outcome.status === "ok") verdict.set(runId, "ok");
@@ -243,6 +260,7 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         const outcome = await collectNews({
           config,
           runner,
+          select: (candidates, keep) => selectNews(api, config, candidates, keep, signal),
           logger,
           pageGapMs: config.limits.pageGapMs,
           pagesBudget: remainingPages,
@@ -255,11 +273,11 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         if (outcome.status === "ok") {
           // No abort check before merging: collected material is always kept.
           mergeIntoBuffer(outcome.items);
-          logger.info(`cloud-glide: news round ${outcome.items.length} site(s) — ${JSON.stringify(outcome.perSite)}`);
+          logger.info(`cloud-glide: news round ${outcome.items.length} item(s) — ${JSON.stringify(outcome.perSite)}`);
         } else {
           if (outcome.items?.length) {
             mergeIntoBuffer(outcome.items);
-            logger.warn(`cloud-glide: news round aborted; kept ${outcome.items.length} site(s) of headlines`);
+            logger.warn(`cloud-glide: news round aborted; kept ${outcome.items.length} news item(s)`);
           }
           logger.warn(`cloud-glide: news round failed — ${outcome.reason}`);
         }
@@ -298,40 +316,50 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
         return;
       }
 
-      const outcome = await writeMemory({
-        api,
-        config,
-        items: unclaimed,
-        when: formatWhen(now),
-        logger,
-        signal,
-      });
+      // News and videos are written as separate runs so the daily memory stays
+      // split by topic instead of one mixed entry.
+      const groups: BufferItem[][] = [unclaimed.filter((b) => b.kind === "video"), unclaimed.filter((b) => b.kind === "news")].filter(
+        (g) => g.length > 0,
+      );
 
-      if (outcome.status === "ok") {
-        const submitted = unclaimed;
-        state.update((current) => ({
-          ...current,
-          buffer: current.buffer.filter((b) => !submitted.includes(b)),
-          counters: { ...current.counters, write: current.counters.write + 1 },
-        }));
-        logger.info(`cloud-glide: memory write confirmed, ${submitted.length} item(s) cleared`);
-      } else if (outcome.status === "failed") {
-        // keep the material unclaimed; the next window retries
-        logger.warn(`cloud-glide: memory write failed, keeping material — ${outcome.reason}`);
-      } else {
-        // admitted but not finished: mark claimed so the next window re-checks
-        const { runId } = outcome;
-        const at = Date.now();
-        state.update((current) => ({
-          ...current,
-          buffer: current.buffer.map((b) => (unclaimed.includes(b) ? { ...b, claimed: { runId, at } } : b)),
-        }));
-        logger.info(`cloud-glide: memory write admitted but unconfirmed (runId=${runId}); material kept`);
+      for (const group of groups) {
+        signal?.throwIfAborted();
+        const outcome = await writeMemory({
+          api,
+          config,
+          items: group,
+          when: formatWhen(now),
+          logger,
+          signal,
+        });
+
+        if (outcome.status === "ok") {
+          state.update((current) => ({
+            ...current,
+            buffer: current.buffer.filter((b) => !group.includes(b)),
+            counters: { ...current.counters, write: current.counters.write + 1 },
+          }));
+          logger.info(`cloud-glide: memory write confirmed, ${group.length} ${group[0].kind} item(s) cleared`);
+        } else if (outcome.status === "failed") {
+          // keep the material unclaimed; the next window retries
+          logger.warn(`cloud-glide: memory write failed for ${group[0].kind}, keeping material — ${outcome.reason}`);
+        } else {
+          // admitted but not finished: mark claimed so the next window re-checks
+          const { runId } = outcome;
+          const at = Date.now();
+          state.update((current) => ({
+            ...current,
+            buffer: current.buffer.map((b) => (group.includes(b) ? { ...b, claimed: { runId, at } } : b)),
+          }));
+          logger.info(`cloud-glide: memory write admitted but unconfirmed (runId=${runId}); ${group[0].kind} material kept`);
+        }
       }
     }
 
+    // Persistence is owned by fire()'s finally (one flush per tick, after the
+    // lease is cleared); the throw here just surfaces a late stop/budget so the
+    // caller logs it instead of silently resolving.
     signal.throwIfAborted();
-    await state.flush();
   }
 
   function fire(plan: Planned): Promise<void> {
@@ -411,6 +439,9 @@ export function createScheduler(config: Config, logger: Logger, state: StateHand
       stopped = false;
       running = false;
       pendingQueue.length = 0;
+      // If the host scheduler is already aborted the listener below never
+      // fires; mark stopped so no tick is scheduled for a dead scheduler.
+      if (scheduler.signal?.aborted) stopped = true;
       scheduler.signal?.addEventListener?.("abort", () => {
         stopped = true;
       });

@@ -13,6 +13,7 @@ import path from "node:path";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { Config } from "./config.ts";
 import { sanitizeMemoryBody } from "./sanitize.ts";
+import { localDate } from "./state.ts";
 import type { Logger } from "./types.ts";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -77,6 +78,14 @@ export function createMemoryWriterTool(context: MemoryWriterContext) {
         return {
           content: [{ type: "text" as const, text: "拒绝：date 必须是合法的 YYYY-MM-DD。" }],
           details: { ok: false, reason: "invalid date" },
+        };
+      }
+      // Defense in depth: a prompt-injected subagent must not be able to mint
+      // future-dated memory files. Past dates stay allowed (catch-up writes).
+      if (date > localDate(Date.now())) {
+        return {
+          content: [{ type: "text" as const, text: "拒绝：date 不能是未来日期。" }],
+          details: { ok: false, reason: "future date" },
         };
       }
 

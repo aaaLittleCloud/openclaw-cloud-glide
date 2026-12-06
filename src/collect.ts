@@ -1,7 +1,7 @@
 /**
- * Collection flows: the video chain and the news front pages. The traversal
- * rules (feed harvesting, hop selection, ranking) are pure and unit-tested; the
- * orchestration only wires the browser runner and the model pick together.
+ * Collection flows: the video chain and the news front pages. The hop selection
+ * and ranking rules are pure and unit-tested; the orchestration wires the
+ * browser runner and the model pick together.
  *
  * 抓取纪律（写死在代码里）：
  *   - 每次页面访问之间强制间隔 pageGapMs（默认 3 秒），单域名串行；
@@ -11,17 +11,18 @@
 
 import type { BrowserRunner } from "./browser.ts";
 import type { Config } from "./config.ts";
-import { HOME_EXTRACT_FN, NEWS_EXTRACT_FN, VIDEO_EXTRACT_FN, type ExtractedHeadlines, type ExtractedHome, type ExtractedVideo } from "./extract.ts";
+import { ARTICLE_EXTRACT_FN, HOME_EXTRACT_FN, NEWS_EXTRACT_FN, VIDEO_EXTRACT_FN, type ExtractedArticle, type ExtractedHeadlines, type ExtractedHome, type ExtractedVideo } from "./extract.ts";
 import { pickHeadlines, rankCandidates } from "./filter.ts";
+import { sanitizeUrl } from "./sanitize.ts";
 import type { SelectResult } from "./write.ts";
 import type { BufferItem } from "./state.ts";
 
 export const NEWS_SITES = [
-  { id: "people", url: "http://www.people.com.cn/" },
-  { id: "xinhua", url: "https://www.news.cn/" },
-  { id: "cnr", url: "https://www.cnr.cn/" },
-  { id: "qqnews", url: "https://news.qq.com/" },
-  { id: "toutiao", url: "https://www.toutiao.com/" },
+  { id: "people", url: "http://www.people.com.cn/", summarize: true },
+  { id: "xinhua", url: "https://www.news.cn/", summarize: true },
+  { id: "cnr", url: "https://www.cnr.cn/", summarize: true },
+  { id: "qqnews", url: "https://news.qq.com/", summarize: false },
+  { id: "toutiao", url: "https://www.toutiao.com/", summarize: false },
 ] as const;
 
 export const HOME_URL = "https://www.bilibili.com/";
@@ -33,15 +34,16 @@ export async function pageGap(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return;
   if (signal?.aborted) throw signal.reason ?? new Error("aborted during page gap");
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason ?? new Error("aborted during page gap"));
-      },
-      { once: true },
-    );
+    let timer: ReturnType<typeof setTimeout>;
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("aborted during page gap"));
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -49,7 +51,8 @@ export type RelatedRef = { id: string; title: string; url: string };
 
 export function toRelatedRefs(items: { title?: string; url?: string }[] | undefined): RelatedRef[] {
   const out: RelatedRef[] = [];
-  for (const raw of items ?? []) {
+  if (!Array.isArray(items)) return out;
+  for (const raw of items) {
     if (!raw || typeof raw.url !== "string" || typeof raw.title !== "string") continue;
     if (!raw.title.trim()) continue;
     const id = (raw.url.match(/BV[0-9A-Za-z]{10}/) || [])[0];
@@ -122,7 +125,13 @@ export async function collectVideos(params: VideoParams): Promise<VideoCollectOu
         items: box.items.length > 0 ? box.items : undefined,
       };
     }
-    throw error;
+    // An unexpected error must never crash the tick or lose the page count.
+    return {
+      status: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+      pagesUsed: params.pagesBudget - box.budget,
+      items: box.items.length > 0 ? box.items : undefined,
+    };
   }
 }
 
@@ -233,16 +242,22 @@ export type NewsCollectOutcome =
   | { status: "ok"; items: BufferItem[]; perSite: Record<string, number>; pagesUsed: number }
   | { status: "failed"; reason: string; pagesUsed: number; items?: BufferItem[] };
 
+type NewsSelectFn = (
+  candidates: { site: string; title: string }[],
+  keep: number,
+) => Promise<{ picks: number[]; fallback: boolean; reason: string }>;
+
 type NewsParams = {
   config: Config;
   runner: BrowserRunner;
+  select: NewsSelectFn;
   logger: Logger;
   pageGapMs: number;
   pagesBudget: number;
   signal?: AbortSignal;
 };
 
-/** News flow: headline anchors from each configured front page. */
+/** News flow: front-page headlines → model pick → article summaries. */
 export async function collectNews(params: NewsParams): Promise<NewsCollectOutcome> {
   const box: CollectBox = { budget: params.pagesBudget, items: [] };
   try {
@@ -256,17 +271,32 @@ export async function collectNews(params: NewsParams): Promise<NewsCollectOutcom
         items: box.items.length > 0 ? box.items : undefined,
       };
     }
-    throw error;
+    // An unexpected error must never crash the tick or lose the page count.
+    return {
+      status: "failed",
+      reason: error instanceof Error ? error.message : String(error),
+      pagesUsed: params.pagesBudget - box.budget,
+      items: box.items.length > 0 ? box.items : undefined,
+    };
   }
 }
 
 async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<NewsCollectOutcome> {
-  const { config, runner, logger, pageGapMs, signal } = params;
-  const items = box.items;
+  const { config, runner, select, logger, pageGapMs, signal } = params;
   const perSite: Record<string, number> = {};
   let consecutiveFailures = 0;
 
-  for (const site of NEWS_SITES) {
+  // 1. Harvest every enabled front page's headlines into one flat pool.
+  const sites = NEWS_SITES.filter((s) => config.news.sites[s.id] !== false);
+  if (!sites.length) {
+    logger.warn("cloud-glide: all news sites are disabled; skipping the news round");
+    return { status: "failed", reason: "all news sites disabled", pagesUsed: 0 };
+  }
+  if (sites.length < NEWS_SITES.length) {
+    logger.info(`cloud-glide: ${NEWS_SITES.length - sites.length} news site(s) disabled by config`);
+  }
+  const pool: { site: string; title: string; url: string }[] = [];
+  for (const site of sites) {
     signal?.throwIfAborted();
     if (box.budget <= 0) {
       logger.warn("cloud-glide: news round stopped — daily page budget exhausted");
@@ -286,17 +316,63 @@ async function collectNewsInner(params: NewsParams, box: CollectBox): Promise<Ne
       continue;
     }
     consecutiveFailures = 0;
+    const rawHeadlines = Array.isArray(page.value.headlines) ? page.value.headlines : [];
     const headlines = pickHeadlines(
-      (page.value.headlines ?? []).map((h) => ({ text: h.title, href: h.url })),
+      rawHeadlines.map((h) => ({ text: h?.title, href: h?.url })),
       { limit: config.news.perSite },
     );
     perSite[site.id] = headlines.length;
-    if (headlines.length) items.push({ kind: "news", at: Date.now(), site: site.id, headlines });
+    for (const h of headlines) pool.push({ site: site.id, title: h.title, url: h.url });
+  }
+
+  if (!pool.length) {
+    return { status: "failed", reason: "all news sites failed", pagesUsed: params.pagesBudget - box.budget };
+  }
+
+  // 2. Let the model pick up to `keep` interesting headlines.
+  signal?.throwIfAborted();
+  const selection = await select(pool.map((h) => ({ site: h.site, title: h.title })), config.news.keep);
+  signal?.throwIfAborted();
+  const chosen: { site: string; title: string; url: string }[] = [];
+  for (const i of selection.picks) {
+    const h = pool[i];
+    if (h) chosen.push(h);
+  }
+
+  // 3. Fetch a summary for reliable sources; fall back to title-only otherwise.
+  for (const item of chosen) {
+    if (box.budget <= 0) {
+      logger.warn("cloud-glide: news summary stopped — daily page budget exhausted");
+      break;
+    }
+    // Defense in depth: only ever navigate to (and store) a clean http(s) URL,
+    // so a hostile or malformed headline link can never steer the browser.
+    const url = sanitizeUrl(item.url);
+    const summarize = NEWS_SITES.find((s) => s.id === item.site)?.summarize === true;
+    if (!summarize || !url) {
+      box.items.push({ kind: "news", at: Date.now(), site: item.site, title: item.title, url });
+      continue;
+    }
+    await pageGap(pageGapMs, signal);
+    signal?.throwIfAborted();
+    box.budget -= 1;
+    const article = await runner.runPage<ExtractedArticle>(url, ARTICLE_EXTRACT_FN, signal);
+    const summary = article.status === "ok" && typeof article.value.summary === "string" ? article.value.summary : "";
+    box.items.push(
+      summary
+        ? { kind: "news", at: Date.now(), site: item.site, title: item.title, url, summary }
+        : { kind: "news", at: Date.now(), site: item.site, title: item.title, url },
+    );
   }
 
   const pagesUsed = params.pagesBudget - box.budget;
-  const total = items.length;
-  logger.info(`cloud-glide: collected news headlines from ${total} site(s) (${pagesUsed} page(s) used)`);
-  if (!total) return { status: "failed", reason: "all news sites failed", pagesUsed };
-  return { status: "ok", items, perSite, pagesUsed };
+  logger.info(
+    `cloud-glide: kept ${box.items.length} news item(s) (fallback=${selection.fallback}: ${selection.reason}) (${pagesUsed} page(s) used)`,
+  );
+  return {
+    status: "ok",
+    items: box.items,
+    perSite,
+    pagesUsed,
+  };
 }
