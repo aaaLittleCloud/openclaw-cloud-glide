@@ -6,7 +6,7 @@ An [OpenClaw](https://docs.openclaw.ai) plugin that wakes **any agent** at set t
 through videos and the news, and have that agent write what it noticed into **its own workspace's
 local memory**.
 
-It depends on no chat channel and sends no messages.
+Best suited for use in mainland China. It depends on no chat channel and sends no messages.
 
 > [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
