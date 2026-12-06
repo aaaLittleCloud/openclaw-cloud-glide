@@ -7,6 +7,7 @@ CloudGlide 是一个 [OpenClaw](https://docs.openclaw.ai) 插件：**到点自�
 
 你不用做任何事，打开它，它就像给你的 agent 装了一个"每天自动刷手机 + 写日记"的小闹钟。
 
+> [!NOTE]
 > 当前版本：0.1.6。采集（视频 + 新闻）与写日记全链路已真机验证；宿主没有可用模型时会自动降级（见 FAQ）。
 
 ---
@@ -64,7 +65,13 @@ openclaw plugins inspect cloud-glide --runtime --json
 
 ## 四、首次配置（最重要：绑定 agent）
 
-打开 **设置 → 插件 → CloudGlide**，或直接改 `openclaw.json`：
+用终端命令配置：
+
+```bash
+openclaw config set plugins.entries.cloud-glide.config.agentId main
+```
+
+也可以打开 **设置 → 插件 → CloudGlide**，或直接改 `openclaw.json`：
 
 ```json5
 {
@@ -178,7 +185,8 @@ openclaw plugins enable cloud-glide
 npm test   # 100 个单元测试
 ```
 
-> ⚠️ 不要用 `plugins install --link .` 或 `plugins.load.paths`：Gateway sidecar 会报
+> [!WARNING]
+> 不要用 `plugins install --link .` 或 `plugins.load.paths`：Gateway sidecar 会报
 > captured source 错误起不来。
 
 ---

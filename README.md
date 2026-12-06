@@ -8,6 +8,7 @@ local memory**.
 
 It depends on no chat channel and sends no messages.
 
+> [!NOTE]
 > **Status: stable.** The full pipeline — scheduled video/news collection, model-assisted
 > selection, and agent-written daily memory — is implemented and unit-tested (100 tests).
 > Model calls degrade gracefully when the host has no usable model.
@@ -55,7 +56,8 @@ openclaw skills list                                    # should show cloud-glid
 
 ### 2.2 Developers (from source)
 
-> ⚠️ Install the **packed artifact**. `plugins install --link .` and `plugins.load.paths` make the
+> [!WARNING]
+> Install the **packed artifact**. `plugins install --link .` and `plugins.load.paths` make the
 > Gateway fail at sidecar startup with `Plugin entry is outside its captured source package`.
 
 ```bash
@@ -81,7 +83,13 @@ openclaw plugins uninstall cloud-glide --force
 
 ## 3. Settings
 
-Open **Settings → Plugins → CloudGlide**, or edit `plugins.entries.cloud-glide.config` directly.
+Configure from the terminal:
+
+```bash
+openclaw config set plugins.entries.cloud-glide.config.agentId main
+```
+
+Or use **Settings → Plugins → CloudGlide**, or edit `openclaw.json` directly.
 Every field is schema-validated; invalid values are rejected.
 
 ### 3.1 Pace (`video` / `news` / `runMaxMs` / `limits`)
